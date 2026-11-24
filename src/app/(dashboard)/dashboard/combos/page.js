@@ -11,6 +11,8 @@ import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import { useModelCaps } from "@/shared/hooks/useModelCaps";
 import { aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
 import { resolveProviderId, AI_PROVIDERS } from "@/shared/constants/providers";
+import { pruneStrategyEntry } from "@/shared/utils/comboStrategy";
+import { MAX_WEIGHT, parseWeight, sharesFor } from "@/shared/utils/comboWeights";
 
 // Validate combo name: only a-z, A-Z, 0-9, -, _
 const VALID_NAME_REGEX = /^[a-zA-Z0-9_.\-]+$/;
@@ -55,27 +57,6 @@ const STRATEGY_OPTIONS = [
   { value: "fusion", label: "Fusion — panel + judge" },
 ];
 
-const isEmptyStrategyValue = (value) => {
-  if (value == null) return true;
-  if (typeof value === "string") return value.trim() === "";
-  if (Array.isArray(value)) return value.length === 0;
-  if (typeof value === "object") return Object.keys(value).length === 0;
-  return false;
-};
-
-// Drops default-valued keys one at a time so setting a combo back to the default
-// strategy keeps its weights, judge, and fusion tuning. The entry goes only when
-// nothing non-default survives.
-function pruneStrategyEntry(entry) {
-  const next = { ...entry };
-  if (!next.fallbackStrategy || next.fallbackStrategy === "fallback") {
-    delete next.fallbackStrategy;
-  }
-  if (isEmptyStrategyValue(next.weights)) delete next.weights;
-  if (isEmptyStrategyValue(next.judgeModel)) delete next.judgeModel;
-  if (isEmptyStrategyValue(next.fusionTuning)) delete next.fusionTuning;
-  return Object.keys(next).length > 0 ? next : null;
-}
 
 function getPolicyBadgeLabel(strategy = {}) {
   const policy = strategy.smartPolicy || (strategy.sessionSticky === false ? "per-turn" : "smart");
@@ -988,38 +969,6 @@ function ComboCard({ combo, getCaps, comboByName = {}, activeProviders = [], cop
   );
 }
 
-const MAX_WEIGHT = 1000;
-
-// Matches the server's coercion: Number(), then floor and clamp to 0..1000, with
-// anything non-numeric falling back to 1. parseInt would read "1e3" as 1 and
-// preview a share the gateway would not honour. A blank field means weight 1 here
-// and 0 on the server, so `onBlur` normalises it to "1" before it can be saved.
-function parseWeight(raw) {
-  const text = String(raw ?? "").trim();
-  if (text === "") return 1;
-  const parsed = Number(text);
-  return Number.isFinite(parsed) ? Math.min(MAX_WEIGHT, Math.max(0, Math.floor(parsed))) : 1;
-}
-
-// Largest-remainder rounding. Independent Math.round per row can total 99 or 101,
-// which makes the share column look wrong exactly where it is the guarantee.
-function sharesFor(weights) {
-  const total = weights.reduce((sum, weight) => sum + weight, 0);
-  if (total <= 0) return weights.map(() => 0);
-  const exact = weights.map((weight) => (weight / total) * 100);
-  const floored = exact.map((value) => Math.floor(value));
-  let leftover = 100 - floored.reduce((sum, value) => sum + value, 0);
-  const order = exact
-    .map((value, index) => ({ index, remainder: value - floored[index] }))
-    .sort((a, b) => b.remainder - a.remainder);
-  const shares = [...floored];
-  for (const { index } of order) {
-    if (leftover <= 0) break;
-    shares[index] += 1;
-    leftover -= 1;
-  }
-  return shares;
-}
 function WeightsModal({ isOpen, models, weights, onClose, onSave }) {
   const [draft, setDraft] = useState({});
   const [saving, setSaving] = useState(false);

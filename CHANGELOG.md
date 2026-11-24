@@ -1,3 +1,9 @@
+# Unreleased
+
+## Fixes
+- **Combos**: toggling round-robin on a media (image/search/fetch/tts) combo no longer wipes its per-model `weights`, `judgeModel`, `fusionTuning` or smart-router keys. Both combo pages now share `shared/utils/comboStrategy.js`; the toggle replaces only `fallbackStrategy`.
+- **Security**: bump Next.js 16.4.4 → 16.4.6 (7 moderate advisories: `use cache` root-param disclosure and cache poisoning, SVG rejection bypass in image optimization, HttpOnly cookie exposure on Edge routes, cross-client response injection when forwarding fetched responses, cross-user cache disclosure with binary arguments), `node-forge` 1.4.0 → 1.4.4, `source-map-js` 1.2.1 → 1.2.4, `baseline-browser-mapping` 2.10.33 → 2.11.39. `eslint-config-next` follows the framework version. `npm audit` reports 0 vulnerabilities.
+
 # v0.5.112 (2026-10-28)
 
 ## Features
