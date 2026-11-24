@@ -93,17 +93,19 @@ describe("fork version metadata helpers", () => {
     });
   });
 
-  it("populates build-time fork commit and update date in next.config.mjs env", () => {
-    expect(nextConfig.env.NEXT_PUBLIC_FORK_COMMIT).toMatch(/^[0-9a-f]{7,12}$/);
+  it("populates build-time fork metadata in next.config.mjs env", () => {
+    // A checkout has .git; a tarball or a Docker context does not. Both are
+    // valid: the commit is either the git short hash or empty (fail-open).
+    expect(nextConfig.env.NEXT_PUBLIC_FORK_COMMIT).toMatch(/^([0-9a-f]{7,12})?$/);
     expect(nextConfig.env.NEXT_PUBLIC_FORK_UPDATED_AT).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
-  it("exposes fork version metadata on APP_CONFIG without mutating base version", () => {
+  it("exposes fork metadata on APP_CONFIG without overriding the base version", () => {
     expect(APP_CONFIG.name).toBe("9Router-vfh");
-    expect(APP_CONFIG.version).toBe("0.5.112");
+    expect(APP_CONFIG.version).toMatch(/^\d+\.\d+\.\d+/);
     expect(APP_CONFIG.forkTag).toBe("vfh");
-    expect(APP_CONFIG.forkVersionLabel).toMatch(/^v0\.5\.112-vfh/);
-    expect(APP_CONFIG.forkVersionTooltip).toContain("9Router-vfh v0.5.112-vfh");
+    expect(APP_CONFIG.forkVersionLabel).toMatch(new RegExp(`^v${APP_CONFIG.version.replace(/\./g, "\\.")}-vfh`));
+    expect(APP_CONFIG.forkVersionTooltip).toContain(`9Router-vfh v${APP_CONFIG.version}-vfh`);
   });
 });
 

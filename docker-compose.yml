@@ -4,6 +4,13 @@ services:
       context: .
       args:
         APP_VERSION: "0.5.112"
+        # .dockerignore drops .git, so the image cannot derive its own commit.
+        # Fill these when building:
+        #   FORK_COMMIT=$(git rev-parse --short HEAD) \
+        #   FORK_UPDATED_AT=$(git log -1 --format=%cs) \
+        #   docker compose build
+        FORK_COMMIT: "${FORK_COMMIT:-}"
+        FORK_UPDATED_AT: "${FORK_UPDATED_AT:-}"
     image: 9router-vfh:latest
     container_name: 9router-vfh
     restart: unless-stopped
