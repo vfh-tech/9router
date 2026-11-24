@@ -1,5 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { resolveForkBuildEnv } from "./src/shared/utils/forkVersion.js";
 
 const projectRoot = dirname(fileURLToPath(import.meta.url));
 // CLI bundling needs workspace root so tracing includes hoisted node_modules (slim ~50MB).
@@ -8,6 +10,22 @@ const tracingRoot = process.env.NEXT_TRACING_ROOT_MODE === "workspace"
   ? join(projectRoot, "..")
   : projectRoot;
 const proxyClientMaxBodySize = process.env.NINEROUTER_PROXY_CLIENT_MAX_BODY_SIZE || "128mb";
+
+function readGitBuildInfo() {
+  const raw = execFileSync("git", ["log", "-1", "--format=%h%n%cs"], {
+    cwd: projectRoot,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  }).trim();
+  const [commit = "", updatedAt = ""] = raw.split(/\r?\n/);
+  return { commit, updatedAt };
+}
+
+const forkBuildEnv = resolveForkBuildEnv({
+  env: process.env,
+  readGitInfo: readGitBuildInfo,
+  fallbackDate: new Date().toISOString().slice(0, 10),
+});
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
@@ -40,7 +58,7 @@ const nextConfig = {
   // (compression() attaches when compress !== false, and its compressible()
   // regex matches text/event-stream). CLI clients don't want gzip.
   compress: false,
-  env: {},
+  env: forkBuildEnv,
   experimental: {
     // #1529/#1572: LLM clients can send long context or base64 image payloads through /v1 rewrites.
     proxyClientMaxBodySize,

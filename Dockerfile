@@ -30,6 +30,10 @@ RUN --mount=type=cache,target=/root/.npm \
       --fetch-timeout=300000
 
 COPY . ./
+ARG FORK_COMMIT=""
+ARG FORK_UPDATED_AT=""
+ENV FORK_COMMIT=${FORK_COMMIT}
+ENV FORK_UPDATED_AT=${FORK_UPDATED_AT}
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN npm run build
 

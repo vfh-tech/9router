@@ -9,8 +9,10 @@ import HeaderMenu from "@/shared/components/HeaderMenu";
 import HeaderLanguage from "@/shared/components/HeaderLanguage";
 import ThemeToggle from "@/shared/components/ThemeToggle";
 import DonateModal from "@/shared/components/DonateModal";
+import Tooltip from "@/shared/components/Tooltip";
+import { APP_CONFIG, OAUTH_PROVIDERS, APIKEY_PROVIDERS } from "@/shared/constants/config";
+import { formatForkVersionTag } from "@/shared/utils/forkVersion";
 import { useHeaderSearchStore } from "@/store/headerSearchStore";
-import { OAUTH_PROVIDERS, APIKEY_PROVIDERS } from "@/shared/constants/config";
 import { MEDIA_PROVIDER_KINDS, AI_PROVIDERS } from "@/shared/constants/providers";
 import { getProviderIconSrc } from "@/shared/utils/providerIcon";
 import { translate } from "@/i18n/runtime";
@@ -329,9 +331,35 @@ export default function Header({ onMenuClick, showMenuButton = true }) {
         <ThemeToggle />
         <HeaderLanguage />
         <HeaderMenu onLogout={handleLogout} />
+        <HeaderVersionTag />
       </div>
       <DonateModal isOpen={donateOpen} onClose={() => setDonateOpen(false)} />
     </header>
+  );
+}
+
+function HeaderVersionTag() {
+  const baseTag = formatForkVersionTag({
+    version: APP_CONFIG.version,
+    forkTag: APP_CONFIG.forkTag,
+  });
+
+  return (
+    <Tooltip text={APP_CONFIG.forkVersionTooltip} position="bottom-end">
+      <button
+        type="button"
+        data-i18n-skip="true"
+        className="inline-flex items-center gap-1.5 h-7 px-2.5 ml-1 rounded-full border border-border bg-surface/80 text-[11px] font-mono text-text-main hover:bg-surface-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700 dark:focus-visible:ring-brand-300"
+      >
+        <span className="size-1.5 rounded-full bg-primary shrink-0" aria-hidden="true" />
+        <span className="font-medium whitespace-nowrap">{baseTag}</span>
+        {APP_CONFIG.commit && (
+          <span className="hidden sm:inline text-text-muted whitespace-nowrap">
+            · {APP_CONFIG.commit}
+          </span>
+        )}
+      </button>
+    </Tooltip>
   );
 }
 

@@ -1,10 +1,35 @@
 import pkg from "../../../package.json" with { type: "json" };
+import {
+  FORK_TAG,
+  normalizeCommitHash,
+  normalizeUpdatedAt,
+  formatForkVersionTag,
+  formatForkVersionTooltip,
+} from "../utils/forkVersion.js";
+
+const forkCommit = normalizeCommitHash(process.env.NEXT_PUBLIC_FORK_COMMIT || "");
+const forkUpdatedAt = normalizeUpdatedAt(process.env.NEXT_PUBLIC_FORK_UPDATED_AT || "");
 
 // App configuration
 export const APP_CONFIG = {
   name: "9Router-vfh",
   description: "AI Infrastructure Management",
   version: pkg.version,
+  forkTag: FORK_TAG,
+  commit: forkCommit,
+  updatedAt: forkUpdatedAt,
+  forkVersionLabel: formatForkVersionTag({
+    version: pkg.version,
+    forkTag: FORK_TAG,
+    commit: forkCommit,
+  }),
+  forkVersionTooltip: formatForkVersionTooltip({
+    name: "9Router-vfh",
+    version: pkg.version,
+    forkTag: FORK_TAG,
+    commit: forkCommit,
+    updatedAt: forkUpdatedAt,
+  }),
 };
 
 // GitHub configuration
