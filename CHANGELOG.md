@@ -1,6 +1,7 @@
 # Unreleased
 
 ## Fixes
+- **Stream**: exempt Ollama's native NDJSON streaming (`application/x-ndjson`) from the non-SSE content-type guard, scoped to providers whose registry format is `ollama` — every ollama streaming call failed with "upstream non-SSE: 200" while the connection was healthy; HTML 5xx pages stay blocked for every provider.
 - **Combos**: toggling round-robin on a media (image/search/fetch/tts) combo no longer wipes its per-model `weights`, `judgeModel`, `fusionTuning` or smart-router keys. Both combo pages now share `shared/utils/comboStrategy.js`; the toggle replaces only `fallbackStrategy`.
 - **Security**: bump Next.js 16.4.4 → 16.4.6 (7 moderate advisories: `use cache` root-param disclosure and cache poisoning, SVG rejection bypass in image optimization, HttpOnly cookie exposure on Edge routes, cross-client response injection when forwarding fetched responses, cross-user cache disclosure with binary arguments), `node-forge` 1.4.0 → 1.4.4, `source-map-js` 1.2.1 → 1.2.4, `baseline-browser-mapping` 2.10.33 → 2.11.39. `eslint-config-next` follows the framework version. `npm audit` reports 0 vulnerabilities.
 
