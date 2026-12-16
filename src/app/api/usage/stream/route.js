@@ -1,56 +1,74 @@
-import { statsEmitter, getActiveRequests } from "@/lib/usageDb";
+import { getUsageStats, statsEmitter, getActiveRequests, getActiveProviders } from "@/lib/db/index.js";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request) {
   const encoder = new TextEncoder();
-  const state = { closed: false, keepalive: null, send: null, sendPending: null, cachedStats: null };
-
-  // Idempotent: safe to call from request.signal abort, cancel(), or enqueue failure.
+  const state = { closed: false, keepalive: null, send: null, sendPending: null, sendActivity: null, cachedStats: null };
   const cleanup = () => {
     if (state.closed) return;
     state.closed = true;
     if (state.send) statsEmitter.off("update", state.send);
     if (state.sendPending) statsEmitter.off("pending", state.sendPending);
+    if (state.sendActivity) statsEmitter.off("activity", state.sendActivity);
     if (state.keepalive) clearInterval(state.keepalive);
   };
 
   // request.signal fires reliably on client disconnect; ReadableStream.cancel()
   // is not always invoked in Next.js, which caused listeners to accumulate.
-  request.signal.addEventListener("abort", cleanup, { once: true });
+  request?.signal?.addEventListener("abort", cleanup, { once: true });
 
   const stream = new ReadableStream({
     async start(controller) {
-      // Lightweight-only push: the SSE client (UsageStats.js) merges just
-      // activeRequests/recentRequests/errorProvider/pending — the full breakdown
-      // comes from GET /api/usage/stats. Running the heavy getUsageStats() scan
-      // here re-scanned the whole usageHistory table per update for data the
-      // client discarded, interleaving with stream chunk processing.
-      const push = async () => {
+      const fail = (error) => {
+        cleanup();
+        controller.error(error);
+      };
+      // The small activity frame must not wait for batched usage totals.
+      state.sendActivity = () => {
         if (state.closed) return;
+        try {
+          controller.enqueue(encoder.encode(`event: activity\ndata: ${JSON.stringify(getActiveProviders())}\n\n`));
+        } catch (error) {
+          fail(error);
+        }
+      };
+      statsEmitter.on("activity", state.sendActivity);
+      state.sendActivity();
+
+      // Full stats refresh (heavy) + immediate lightweight push
+      state.send = async () => {
+        if (state.closed) return;
+        try {
+          // Push lightweight update immediately so UI reflects changes fast
+          if (state.cachedStats) {
+            const { activeRequests, recentRequests, errorProvider } = await getActiveRequests();
+            const quickStats = { ...state.cachedStats, activeRequests, recentRequests, errorProvider };
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(quickStats)}\n\n`));
+          }
+          // Then do full recalc and update cache
+          const stats = await getUsageStats();
+          state.cachedStats = stats;
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(stats)}\n\n`));
+        } catch (error) {
+          fail(error);
+        }
+      };
+
+      // Lightweight push: only refresh activeRequests + recentRequests on pending changes
+      state.sendPending = async () => {
+        if (state.closed || !state.cachedStats) return;
         try {
           const { activeRequests, recentRequests, errorProvider } = await getActiveRequests();
           const stats = { ...state.cachedStats, activeRequests, recentRequests, errorProvider };
           controller.enqueue(encoder.encode(`data: ${JSON.stringify(stats)}\n\n`));
-        } catch {
-          cleanup();
+        } catch (error) {
+          fail(error);
         }
       };
 
-      state.send = push;
-      // sendPending: same lightweight payload; skip before first push (no cache yet)
-      state.sendPending = () => (state.cachedStats ? push() : Promise.resolve());
-
-      // Seed cache with the 4 mergeable fields only (no heavy stats scan)
-      try {
-        const live = await getActiveRequests();
-        state.cachedStats = {
-          activeRequests: live.activeRequests,
-          recentRequests: live.recentRequests,
-          errorProvider: live.errorProvider,
-        };
-      } catch { /* first push will retry */ }
-      await push();
+      await state.send();
+      if (state.closed) return;
 
       statsEmitter.on("update", state.send);
       statsEmitter.on("pending", state.sendPending);
@@ -59,15 +77,13 @@ export async function GET(request) {
         if (state.closed) { clearInterval(state.keepalive); return; }
         try {
           controller.enqueue(encoder.encode(": ping\n\n"));
-        } catch {
-          cleanup();
+        } catch (error) {
+          fail(error);
         }
       }, 25000);
     },
 
-    cancel() {
-      cleanup();
-    },
+    cancel: cleanup,
   });
 
   return new Response(stream, {
