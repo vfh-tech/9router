@@ -58,9 +58,14 @@ function unwrapForeignFetch(fn) {
   while (base && base !== patchedFetch && base.__unpatchedFetch) base = base.__unpatchedFetch;
   return typeof base === "function" && base !== patchedFetch ? base : null;
 }
+// Next.js patches globalThis.fetch on top of this module. Calling that wrapper
+// from callFetch re-enters patchedFetch and recurses until the heap is empty.
+function isNextPatchedFetch(fn) {
+  return typeof fn === "function" && fn.__nextPatched === true;
+}
 function callFetch(url, options) {
   const g = globalThis.fetch;
-  if (g && g !== patchedFetch) {
+  if (g && g !== patchedFetch && !isNextPatchedFetch(g)) {
     const foreign = unwrapForeignFetch(g);
     if (foreign) return foreign(url, options);
   } else if (g === patchedFetch && isMockFetch(patchedFetch.__unpatchedFetch)) {
