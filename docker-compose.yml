@@ -3,7 +3,7 @@ services:
     build:
       context: .
       args:
-        APP_VERSION: "0.5.112"
+        APP_VERSION: "0.6.5"
         # .dockerignore drops .git, so the image cannot derive its own commit.
         # Fill these when building:
         #   FORK_COMMIT=$(git rev-parse --short HEAD) \
