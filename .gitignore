@@ -107,6 +107,7 @@ debug.log
 .opencode/
 .vmac/
 brain/
+codemap.md
 skills-lock.json
 mcp_memory_bank.db*
 agent-view-docs.id.txt
