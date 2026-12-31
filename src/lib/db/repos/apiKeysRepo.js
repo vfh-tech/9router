@@ -3,6 +3,7 @@ import { getAdapter } from "../driver.js";
 import { keyAccessFromColumns, keyAccessToColumns } from "@/shared/utils/keyAccess.js";
 import { KEY_ACCESS_UNRESTRICTED } from "@/shared/constants/keyAccess.js";
 import { isKeyExpired, limitPeriodBounds } from "@/shared/utils/keyLimits.js";
+import { flushUsage } from "./usageRepo.js";
 
 function limitFromColumns(row) {
   if (!row.limitType || !(row.limitValue > 0)) return null;
@@ -108,6 +109,7 @@ export async function validateApiKey(key) {
 
 /** Spend of `key` in its limit's current reset period: { cost, tokens }. */
 export async function getApiKeyPeriodUsage(key, reset, now = new Date()) {
+  await flushUsage();
   const db = await getAdapter();
   const { start } = limitPeriodBounds(reset, now);
   const row = db.get(

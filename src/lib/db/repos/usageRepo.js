@@ -1,5 +1,5 @@
 import { EventEmitter } from "events";
-import { getAdapter } from "../driver.js";
+import { getAdapter, getAdapterSync } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { getMeta, setMeta } from "../helpers/metaStore.js";
 
@@ -30,6 +30,7 @@ if (!global._pendingGroups) global._pendingGroups = new Map();
 if (!global._recentRing) global._recentRing = { items: [], initialized: false };
 if (!global._connectionMapCache) global._connectionMapCache = { map: {}, ts: 0 };
 if (!global._statsEmitTimers) global._statsEmitTimers = { pending: null, update: null };
+if (!global._usageWriteQueue) global._usageWriteQueue = { buffer: [], timer: null };
 
 const pendingRequests = global._pendingRequests;
 const lastErrorProvider = global._lastErrorProvider;
@@ -37,6 +38,10 @@ const pendingGroups = global._pendingGroups;
 const recentRing = global._recentRing;
 const connCache = global._connectionMapCache;
 const statsEmitTimers = global._statsEmitTimers;
+const usageQueue = global._usageWriteQueue;
+
+const USAGE_FLUSH_INTERVAL_MS = 250;
+const USAGE_BATCH_SIZE = 100;
 
 export const statsEmitter = global._statsEmitter;
 
@@ -223,6 +228,7 @@ export function trackPendingRequest(model, provider, connectionId, started, erro
 }
 
 export async function getActiveRequests() {
+  await flushUsage();
   const activeRequests = [];
   const connectionMap = await getConnectionMapCached();
 
@@ -280,81 +286,130 @@ function buildRecentRequests(rows) {
 
 export async function saveRequestUsage(entry) {
   try {
-    const db = await getAdapter();
-
     if (!entry.timestamp) entry.timestamp = new Date().toISOString();
     entry.cost = await calculateCost(entry.provider, entry.model, entry.tokens);
-
-    const tokens = entry.tokens || {};
-    const promptTokens = tokens.prompt_tokens || tokens.input_tokens || 0;
-    const completionTokens = tokens.completion_tokens || tokens.output_tokens || 0;
-
-    let inserted = false;
-
-    // All 3 writes (history insert, daily upsert, lifetime counter) in ONE transaction.
-    // better-sqlite3 is sync → no JS yield mid-transaction → no race in same process.
-    db.transaction(() => {
-      // Each image completion is already reported once, even when two finish in the same millisecond.
-      const existing = !IMAGE_GENERATION_ENDPOINT.test(entry.endpoint) && db.get(
-        `SELECT id, endpoint FROM usageHistory
-         WHERE timestamp = ?
-           AND COALESCE(provider, '') = COALESCE(?, '')
-           AND COALESCE(model, '') = COALESCE(?, '')
-           AND COALESCE(connectionId, '') = COALESCE(?, '')
-           AND COALESCE(apiKey, '') = COALESCE(?, '')
-           AND promptTokens = ?
-           AND completionTokens = ?
-         ORDER BY id DESC LIMIT 1`,
-        [
-          entry.timestamp, entry.provider || null, entry.model || null,
-          entry.connectionId || null, entry.apiKey || null,
-          promptTokens, completionTokens,
-        ]
-      );
-
-      if (existing) {
-        if (!existing.endpoint && entry.endpoint) {
-          db.run(`UPDATE usageHistory SET endpoint = ? WHERE id = ?`, [entry.endpoint, existing.id]);
-        }
-        return;
-      }
-
-      db.run(
-        `INSERT INTO usageHistory(timestamp, provider, model, connectionId, apiKey, endpoint, promptTokens, completionTokens, cost, status, tokens, meta) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          entry.timestamp, entry.provider || null, entry.model || null,
-          entry.connectionId || null, entry.apiKey || null, entry.endpoint || null,
-          promptTokens, completionTokens, entry.cost || 0, entry.status || "ok",
-          stringifyJson(tokens), stringifyJson({}),
-        ]
-      );
-
-      const dateKey = getLocalDateKey(entry.timestamp);
-      const row = db.get(`SELECT data FROM usageDaily WHERE dateKey = ?`, [dateKey]);
-      const day = row ? parseJson(row.data, {}) : {
-        requests: 0, promptTokens: 0, completionTokens: 0, cost: 0,
-        byProvider: {}, byModel: {}, byAccount: {}, byApiKey: {}, byEndpoint: {},
-      };
-      aggregateEntryToDay(day, entry);
-      db.run(`INSERT INTO usageDaily(dateKey, data) VALUES(?, ?) ON CONFLICT(dateKey) DO UPDATE SET data = excluded.data`, [dateKey, stringifyJson(day)]);
-
-      // Atomic counter increment in same transaction
-      const cur = db.get(`SELECT value FROM _meta WHERE key = 'totalRequestsLifetime'`);
-      const next = (cur ? parseInt(cur.value, 10) : 0) + 1;
-      db.run(`INSERT INTO _meta(key, value) VALUES('totalRequestsLifetime', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, [String(next)]);
-      inserted = true;
-    });
-
-    if (inserted) {
-      pushToRing(entry);
-      scheduleStatsEvent("update", 250);
+    usageQueue.buffer.push(entry);
+    if (usageQueue.buffer.length >= USAGE_BATCH_SIZE) {
+      if (usageQueue.timer) { clearTimeout(usageQueue.timer); usageQueue.timer = null; }
+      flushUsage().catch((e) => console.error("Failed to save usage stats:", e));
+    } else if (!usageQueue.timer) {
+      usageQueue.timer = setTimeout(() => {
+        usageQueue.timer = null;
+        flushUsage().catch((e) => console.error("Failed to save usage stats:", e));
+      }, USAGE_FLUSH_INTERVAL_MS);
+      usageQueue.timer.unref?.();
     }
   } catch (e) {
     console.error("Failed to save usage stats:", e);
   }
 }
 
+function insertUsageRow(db, entry) {
+  const tokens = entry.tokens || {};
+  const promptTokens = tokens.prompt_tokens || tokens.input_tokens || 0;
+  const completionTokens = tokens.completion_tokens || tokens.output_tokens || 0;
+
+  // Each image completion is already reported once, even when two finish in the same millisecond.
+  const existing = !IMAGE_GENERATION_ENDPOINT.test(entry.endpoint) && db.get(
+    `SELECT id, endpoint FROM usageHistory
+     WHERE timestamp = ?
+       AND COALESCE(provider, '') = COALESCE(?, '')
+       AND COALESCE(model, '') = COALESCE(?, '')
+       AND COALESCE(connectionId, '') = COALESCE(?, '')
+       AND COALESCE(apiKey, '') = COALESCE(?, '')
+       AND promptTokens = ?
+       AND completionTokens = ?
+     ORDER BY id DESC LIMIT 1`,
+    [
+      entry.timestamp, entry.provider || null, entry.model || null,
+      entry.connectionId || null, entry.apiKey || null,
+      promptTokens, completionTokens,
+    ]
+  );
+
+  if (existing) {
+    if (!existing.endpoint && entry.endpoint) {
+      db.run(`UPDATE usageHistory SET endpoint = ? WHERE id = ?`, [entry.endpoint, existing.id]);
+    }
+    return false;
+  }
+
+  db.run(
+    `INSERT INTO usageHistory(timestamp, provider, model, connectionId, apiKey, endpoint, promptTokens, completionTokens, cost, status, tokens, meta) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      entry.timestamp, entry.provider || null, entry.model || null,
+      entry.connectionId || null, entry.apiKey || null, entry.endpoint || null,
+      promptTokens, completionTokens, entry.cost || 0, entry.status || "ok",
+      stringifyJson(tokens), stringifyJson({}),
+    ]
+  );
+  return true;
+}
+
+function writeUsageBatch(db, batch) {
+  const inserted = [];
+  db.transaction(() => {
+    const days = new Map();
+    const counter = db.get(`SELECT value FROM _meta WHERE key = 'totalRequestsLifetime'`);
+    let next = counter ? parseInt(counter.value, 10) : 0;
+    for (const entry of batch) {
+      if (!insertUsageRow(db, entry)) continue;
+      const dateKey = getLocalDateKey(entry.timestamp);
+      let day = days.get(dateKey);
+      if (!day) {
+        const row = db.get(`SELECT data FROM usageDaily WHERE dateKey = ?`, [dateKey]);
+        day = row ? parseJson(row.data, {}) : {
+          requests: 0, promptTokens: 0, completionTokens: 0, cost: 0,
+          byProvider: {}, byModel: {}, byAccount: {}, byApiKey: {}, byEndpoint: {},
+        };
+      }
+      aggregateEntryToDay(day, entry);
+      days.set(dateKey, day);
+      next++;
+      inserted.push(entry);
+    }
+    for (const [dateKey, day] of days) {
+      db.run(`INSERT INTO usageDaily(dateKey, data) VALUES(?, ?) ON CONFLICT(dateKey) DO UPDATE SET data = excluded.data`, [dateKey, stringifyJson(day)]);
+    }
+    if (inserted.length) {
+      db.run(`INSERT INTO _meta(key, value) VALUES('totalRequestsLifetime', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, [String(next)]);
+    }
+  });
+  for (const entry of inserted) pushToRing(entry);
+  if (inserted.length) scheduleStatsEvent("update", 250);
+  return inserted.length;
+}
+
+// One transaction drains the queue. Entries pushed during the await stay queued for the next pass.
+export async function flushUsage() {
+  if (usageQueue.timer) { clearTimeout(usageQueue.timer); usageQueue.timer = null; }
+  while (usageQueue.buffer.length) {
+    const db = await getAdapter();
+    const batch = usageQueue.buffer.splice(0, usageQueue.buffer.length);
+    writeUsageBatch(db, batch);
+  }
+}
+
+function flushUsageOnExit() {
+  try {
+    const db = getAdapterSync();
+    while (usageQueue.buffer.length) {
+      writeUsageBatch(db, usageQueue.buffer.splice(0, usageQueue.buffer.length));
+    }
+  } catch { /* process is exiting; the DB may not be ready */ }
+}
+
+function ensureUsageShutdownFlush() {
+  if (global._usageShutdownHooked) return;
+  global._usageShutdownHooked = true;
+  process.on("beforeExit", flushUsageOnExit);
+  process.on("SIGINT", flushUsageOnExit);
+  process.on("SIGTERM", flushUsageOnExit);
+  process.on("exit", flushUsageOnExit);
+}
+
 export async function getUsageHistory(filter = {}) {
+  await flushUsage();
   const db = await getAdapter();
   const conds = [];
   const params = [];
@@ -396,6 +451,7 @@ function usageStart(period) {
 }
 
 export async function getKeyUsage(period = "7d", keyId = null) {
+  await flushUsage();
   const db = await getAdapter();
   // Keep the time predicate in the join so inactive keys still have a row.
   return db.all(
@@ -412,6 +468,7 @@ export async function getKeyUsage(period = "7d", keyId = null) {
 }
 
 export async function getUsageStats(period = "all", keyId = null) {
+  await flushUsage();
   const db = await getAdapter();
 
   const [{ getProviderConnections }, { getApiKeys }, { getProviderNodes }] = await Promise.all([
@@ -719,6 +776,7 @@ export async function getUsageStats(period = "all", keyId = null) {
 }
 
 export async function getChartData(period = "7d") {
+  await flushUsage();
   const db = await getAdapter();
   const now = Date.now();
 
@@ -830,6 +888,7 @@ export async function appendRequestLog() {}
 
 export async function getRecentLogs(limit = 200) {
   try {
+    await flushUsage();
     const db = await getAdapter();
     const rows = db.all(
       `SELECT timestamp, provider, model, connectionId, promptTokens, completionTokens, status, tokens FROM usageHistory ORDER BY id DESC LIMIT ?`,
@@ -859,3 +918,5 @@ export async function getRecentLogs(limit = 200) {
     return [];
   }
 }
+
+ensureUsageShutdownFlush();

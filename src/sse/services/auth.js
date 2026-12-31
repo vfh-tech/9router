@@ -15,8 +15,24 @@ const RATE_LIMIT_RECOVERY = {
   claude: recoverClaudeRateLimitLocks,
 };
 
-// Mutex to prevent race conditions during account selection
-let selectionMutex = Promise.resolve();
+// Per-provider mutex: account selection mutates lastUsedAt/round-robin state per
+// provider, so providers must not wait on each other. A settled tail is dropped.
+const selectionMutexes = new Map();
+
+function acquireSelectionMutex(key) {
+  const prev = selectionMutexes.get(key) || Promise.resolve();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const tail = prev.then(() => gate);
+  selectionMutexes.set(key, tail);
+  return {
+    wait: prev,
+    release() {
+      release();
+      if (selectionMutexes.get(key) === tail) selectionMutexes.delete(key);
+    },
+  };
+}
 
 // 30s in-memory cache for active proxy pools — the free-provider path runs
 // per request and a full-table SQLite read there is avoidable. ponytail:
@@ -78,16 +94,14 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
   const preferredConnectionId = options?.preferredConnectionId || null;
   const requestedModel = options?.requestedModel || model;
   const requiredAuthType = options?.authType;
-  // Acquire mutex to prevent race conditions
-  const currentMutex = selectionMutex;
-  let resolveMutex;
-  selectionMutex = new Promise(resolve => { resolveMutex = resolve; });
+  // Acquire a per-provider mutex so selection mutations for one provider stay serial.
+  const providerId = resolveProviderId(provider);
+  const mutex = acquireSelectionMutex(providerId);
 
   try {
-    await currentMutex;
+    await mutex.wait;
 
     // Resolve alias to provider ID (e.g., "kc" -> "kilocode")
-    const providerId = resolveProviderId(provider);
 
     // Inject a virtual connection for no-auth free providers (with optional proxy pool from settings)
     if (FREE_PROVIDERS[providerId]?.noAuth) {
@@ -290,7 +304,7 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
       _connection: connection
     };
   } finally {
-    if (resolveMutex) resolveMutex();
+    mutex.release();
   }
 }
 
