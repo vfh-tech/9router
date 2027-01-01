@@ -10,7 +10,7 @@ Results from this harness and the decisions taken from them are in the local bra
 - `seed.mjs`: prepares a fresh instance through the dashboard API. Logs in with `SEED_PASSWORD`, creates one OpenAI-compatible node, two API-key connections and one gateway API key. Writes the key to `KEY_FILE`.
 - `loadgen.mjs`: open-loop client for `/v1/chat/completions`. Prints one JSON line with latency percentiles, error counts, slow requests, per-second p95 and server metrics.
 - `metrics-preload.cjs`: server preload that serves `GET /metrics` on `METRICS_PORT` (3321).
-- `diag.cjs`: server preload that logs event loop delay, RSS, heap and page faults every second, and every synchronous `fs` call slower than `DIAG_SLOW_MS` (20) with a stack. Output goes to `DIAG_LOG`.
+- `diag.cjs`: server preload that logs event loop delay, process memory and host memory pressure every second, and every synchronous call slower than `DIAG_SLOW_MS` (20) with a stack: fs calls, `node:sqlite` exec and statement steps, GC pauses. Output goes to `DIAG_LOG`.
 
 ## Run
 
@@ -28,7 +28,7 @@ TARGET_PORT=3333 KEY_FILE="$LOAD_DIR/key.txt" node tests/perf/http-load/seed.mjs
 TARGET_PORT=3333 KEY_FILE="$LOAD_DIR/key.txt" RATE=100 DURATION_S=60 node tests/perf/http-load/loadgen.mjs
 ```
 
-Add `--require=.../diag.cjs` with `DIAG_LOG=$LOAD_DIR/diag.log` to the server `NODE_OPTIONS` when hunting a stall.
+Add `--require=.../diag.cjs` with `DIAG_LOG=$LOAD_DIR/diag.log` to the server `NODE_OPTIONS` when hunting a stall. To reproduce a stall on a large database, fill `usageHistory` with about 75,000 rows first; a fresh small database does not show it.
 
 ## Reading the result
 
